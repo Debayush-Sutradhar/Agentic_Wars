@@ -194,19 +194,20 @@ def escape_path_exists(
     def dfs(pos, occupied, remaining):
 
         if budget.soft_expired():
-
             return False
 
         if remaining == 0:
 
-            return pos not in danger
+            if config.BLAST_KILLS:
+                return pos not in danger
+
+            return True
 
         future = occupied | {pos}
 
         for target in neighbours(pos):
 
             if target in future:
-
                 continue
 
             if dfs(
@@ -214,7 +215,6 @@ def escape_path_exists(
                 future,
                 remaining - 1,
             ):
-
                 return True
 
         return False

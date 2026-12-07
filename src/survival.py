@@ -1,4 +1,4 @@
-
+from src import config
 from src.models import Action
 from src.rules import neighbours, blast_area
 
@@ -11,18 +11,18 @@ from src.strategy_v2 import (
 
 def bomb_danger(obs):
 
-    if obs.bomb_pos is None:
+    if not config.BLAST_KILLS:
+        return set()
 
+    if obs.bomb_pos is None:
         return set()
 
     if obs.bomb_placed_turn is None:
-
         return blast_area(obs.bomb_pos)
 
     age = obs.turn - obs.bomb_placed_turn
 
     if age >= 2:
-
         return blast_area(obs.bomb_pos)
 
     return set()

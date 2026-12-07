@@ -1,4 +1,4 @@
-
+from src import config
 from dataclasses import replace
 
 from src.models import Action
@@ -32,8 +32,9 @@ def test_no_bomb():
     assert bomb_danger(obs) == set()
 
 
-def test_bomb_danger():
+def test_bomb_danger(monkeypatch):
 
+    monkeypatch.setattr(config, "BLAST_KILLS", True)
     obs = replace(
         make_obs(),
         turn=5,
@@ -81,8 +82,9 @@ def test_legal_survival_action():
     assert result.target in moves
 
 
-def test_escape_bomb():
+def test_escape_bomb(monkeypatch):
 
+    monkeypatch.setattr(config, "BLAST_KILLS", True)
     obs = replace(
         make_obs(),
         turn=5,
@@ -124,3 +126,16 @@ def test_escape_bomb():
     assert result.target not in danger
 
     assert result.target in moves
+
+def test_non_lethal_bomb(monkeypatch):
+
+    monkeypatch.setattr(config, "BLAST_KILLS", False)
+
+    obs = replace(
+        make_obs(),
+        turn=5,
+        bomb_pos=(4, 4),
+        bomb_placed_turn=3,
+    )
+
+    assert bomb_danger(obs) == set()
