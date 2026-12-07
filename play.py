@@ -1,33 +1,10 @@
-"""AgentWars Python starter entry point.
-
-Edit `setup_match`, `on_turn`, and `on_match_end` below to implement your bot.
-Configure SERVER_URL, TEAM_NAME, TEAM_TOKEN, and VIEWER_PORT via env vars.
-Do NOT modify anything inside `client/`.
-
-Available Actions (returned by `on_turn`):
-
-1. `move(direction)`
-    Moves your agent 1 tile in the given compass direction:
-    `'N'`, `'NE'`, `'E'`, `'SE'`, `'S'`, `'SW'`, `'W'`, or `'NW'`.
-    - Leaves a permanent trail on the tile you moved from.
-    - Cannot move out of bounds, into obstacles, into existing trails,
-      or onto the opponent's current tile (`state.board.legal_moves()` lists valid moves).
-    - Stepping onto the center tile `(4, 4)` when `state.pickup` is `True`
-      picks up the bomb (`state.has_bomb` becomes `True`).
-
-2. `place_bomb(countdown)`
-    Places a bomb on your current tile with a fuse of `2`, `3`, `4`, or `5` turns.
-    - Requires `state.has_bomb` to be `True` (otherwise the server rejects it).
-    - Consumes your turn: you stay in place and do not leave a new trail.
-    - When the countdown reaches `0`, it detonates in a 3x3 blast centered on
-      the bomb's tile, destroying trails and obstacles and eliminating any agent
-      caught inside (hitting both agents results in a draw).
-"""
 
 from __future__ import annotations
 
-import random
+import time
 from typing import Any
+
+from dotenv import load_dotenv
 
 from client import (
     Action,
@@ -39,7 +16,11 @@ from client import (
     run_agent,
 )
 
-# Persistent state shared across all matches in a session.
+from src.models import Observation
+from src.strategy import SmartAgent, reachable_area, mobility
+
+load_dotenv()
+
 tournament_state: dict[str, Any] = {
     "matches": 0,
     "wins": 0,
@@ -52,12 +33,99 @@ def setup_match(
     start: StartInfo,
     tournament_state: dict[str, Any],
 ) -> dict[str, Any]:
-    """Called once when a match starts. Return your per-match state."""
+
     return {
         "match_id": start.match_id,
         "you": start.you,
-        "rng": random.Random(),
+        "agent": SmartAgent(),
+        "max_time": 0.0,
+        "fallbacks": 0,
     }
+
+
+
+def convert_observation(state: TurnState) -> Observation:
+
+    visible_cells = {
+        (r, c)
+        for r in range(state.board.size)
+        for c in range(state.board.size)
+        if state.board.in_vision(r, c)
+    }
+
+    return Observation(
+        turn=state.t,
+        you=state.board.you,
+        my_pos=state.pos,
+        opponent_pos=state.opp,
+        obstacles=set(state.board.obstacles),
+        visible_cells=visible_cells,
+        visible_trails=set(state.trails),
+        bomb_pickup=state.pickup,
+        has_bomb=state.has_bomb,
+        bomb_pos=(
+            state.placed.pos
+            if state.placed is not None
+            else None
+        ),
+        bomb_placed_turn=(
+            state.placed.pt
+            if state.placed is not None
+            else None
+        ),
+    )
+
+
+
+def fallback_action(state: TurnState) -> Action:
+
+    legal = state.board.legal_moves()
+
+    if not legal:
+
+        if state.has_bomb:
+            return place_bomb(5)
+
+        return move("N")
+
+    blocked = (
+        set(state.board.obstacles)
+        | set(state.board.trails)
+        | {state.pos}
+    )
+
+    if state.opp is not None:
+        blocked.add(state.opp)
+
+    if state.placed is not None:
+        blocked.add(state.placed.pos)
+
+    best_direction = legal[0]
+    best_score = float("-inf")
+
+    for direction in legal:
+
+        target = state.board.simulate_move(direction)
+
+        if target is None:
+            continue
+
+        if target in blocked:
+            continue
+
+        area = reachable_area(target, blocked)
+        exits = mobility(target, blocked)
+
+        score = area * 10 + exits * 2
+
+        if exits == 0:
+            score -= 100000
+
+        if score > best_score:
+            best_score = score
+            best_direction = direction
+
+    return move(best_direction)
 
 
 def on_turn(
@@ -65,19 +133,48 @@ def on_turn(
     match_state: dict[str, Any],
     tournament_state: dict[str, Any],
 ) -> Action:
-    """Called each turn. Return `move(direction)` or `place_bomb(countdown)`."""
-    legal = state.board.legal_moves()
-    if not legal:
-        return move("N")
 
-    """ Example bomb usage:
-    if state.has_bomb:
-        return place_bomb(3)
-    """
-    _ = place_bomb
+    start = time.perf_counter()
 
-    chosen = match_state["rng"].choice(legal)
-    return move(chosen)  # type: ignore[arg-type]
+    try:
+
+        obs = convert_observation(state)
+
+        agent = match_state["agent"]
+
+        chosen = agent.decide(obs)
+
+        target = chosen.target
+
+        for direction in state.board.legal_moves():
+
+            destination = state.board.simulate_move(
+                direction
+            )
+
+            if destination == target:
+
+                elapsed = time.perf_counter() - start
+
+                match_state["max_time"] = max(
+                    match_state["max_time"],
+                    elapsed,
+                )
+
+                return move(direction)
+
+        match_state["fallbacks"] += 1
+
+        return fallback_action(state)
+
+    except Exception as exc:
+
+        match_state["fallbacks"] += 1
+
+        if match_state["fallbacks"] <= 3:
+            print(f"[agent] Fallback: {exc}")
+
+        return fallback_action(state)
 
 
 def on_match_end(
@@ -85,15 +182,49 @@ def on_match_end(
     match_state: dict[str, Any],
     tournament_state: dict[str, Any],
 ) -> None:
-    """Called when a match finishes. Update `tournament_state` across matches."""
+
     tournament_state["matches"] += 1
+
     if end.is_draw:
         tournament_state["draws"] += 1
+
     elif end.is_win:
         tournament_state["wins"] += 1
+
     else:
         tournament_state["losses"] += 1
 
+    matches = tournament_state["matches"]
+    wins = tournament_state["wins"]
+    losses = tournament_state["losses"]
+    draws = tournament_state["draws"]
+
+    print("\nAGENT PERFORMANCE")
+    print("-" * 35)
+    print(f"Matches: {matches}")
+    print(f"Wins: {wins}")
+    print(f"Losses: {losses}")
+    print(f"Draws: {draws}")
+    print(f"Win rate: {wins / matches * 100:.2f}%")
+
+    if match_state is not None:
+
+        print(
+            f"Max decision time: "
+            f"{match_state['max_time']:.6f}s"
+        )
+
+        print(
+            f"Fallbacks: "
+            f"{match_state['fallbacks']}"
+        )
+
 
 if __name__ == "__main__":
-    run_agent(setup_match, on_turn, on_match_end, tournament_state)
+
+    run_agent(
+        setup_match,
+        on_turn,
+        on_match_end,
+        tournament_state,
+    )

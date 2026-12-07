@@ -9,3 +9,4 @@ venv/
 *.pyc
 logs/
 .pytest_cache/
+play_backup.py
