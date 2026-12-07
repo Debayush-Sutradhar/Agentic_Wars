@@ -234,6 +234,8 @@ def test_incomplete_search_discarded(monkeypatch):
         budget,
         use_pruning=True,
         preferred=None,
+        table=None,
+        use_cache=True,
     ):
 
         if depth == 1:

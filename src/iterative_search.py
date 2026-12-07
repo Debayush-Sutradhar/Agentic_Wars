@@ -1,3 +1,5 @@
+from src.transposition import TranspositionTable
+from src.config import TRANSPOSITION_ENABLED
 
 from dataclasses import dataclass
 
@@ -20,6 +22,8 @@ class IterativeResult:
     pruned: int
     elapsed: float
     timed_out: bool
+    cache_hits: int = 0
+    cache_size: int = 0
 
 
 def iterative_deepening(
@@ -63,6 +67,8 @@ def iterative_deepening(
     total_pruned = 0
 
     timed_out = False
+    table = TranspositionTable()
+    total_cache_hits = 0
 
     for depth in range(1, max_depth + 1):
 
@@ -78,11 +84,14 @@ def iterative_deepening(
             budget=budget,
             use_pruning=True,
             preferred=best_move,
+            table=table,
+            use_cache=TRANSPOSITION_ENABLED,
         )
 
         total_nodes += result.nodes
         total_cutoffs += result.cutoffs
         total_pruned += result.pruned
+        total_cache_hits += result.cache_hits
 
         if not result.completed:
 
@@ -106,4 +115,6 @@ def iterative_deepening(
         pruned=total_pruned,
         elapsed=budget.elapsed(),
         timed_out=timed_out,
+        cache_hits=total_cache_hits,
+        cache_size=table.size(),
     )

@@ -10,6 +10,9 @@ from src.move_ordering import (
     order_opp_moves,
 )
 
+from src.transposition import TranspositionTable
+from src.config import TRANSPOSITION_ENABLED
+
 
 class SearchTimeout(Exception):
 
@@ -24,6 +27,7 @@ class SearchStats:
     completed_depth: int = 0
     cutoffs: int = 0
     pruned: int = 0
+    cache_hits: int = 0
 
 
 @dataclass(slots=True)
@@ -36,11 +40,10 @@ class SearchResult:
     completed: bool
     cutoffs: int = 0
     pruned: int = 0
+    cache_hits: int = 0
 
 
-def check_deadline(
-    budget: TimeBudget,
-):
+def check_deadline(budget):
 
     if budget.soft_expired():
 
@@ -53,11 +56,22 @@ def maximin(
     budget: TimeBudget,
     stats: SearchStats,
     use_pruning: bool = True,
+    table: TranspositionTable | None = None,
 ) -> float:
 
     check_deadline(budget)
 
     stats.nodes += 1
+
+    if table is not None:
+
+        entry = table.get(state, depth)
+
+        if entry is not None:
+
+            stats.cache_hits += 1
+
+            return entry.score
 
     result = state.result()
 
@@ -65,7 +79,13 @@ def maximin(
 
         stats.leaves += 1
 
-        return evaluate_state(state)
+        score = evaluate_state(state)
+
+        if table is not None:
+
+            table.store(state, depth, score)
+
+        return score
 
     my_moves = order_my_moves(state)
     opp_moves = order_opp_moves(state)
@@ -93,6 +113,7 @@ def maximin(
                 budget,
                 stats,
                 use_pruning,
+                table,
             )
 
             if score < worst_score:
@@ -116,6 +137,14 @@ def maximin(
 
             best_score = worst_score
 
+    if table is not None:
+
+        table.store(
+            state,
+            depth,
+            best_score,
+        )
+
     return best_score
 
 
@@ -125,6 +154,8 @@ def search_best_move(
     budget: TimeBudget,
     use_pruning: bool = True,
     preferred: int | None = None,
+    table: TranspositionTable | None = None,
+    use_cache: bool = TRANSPOSITION_ENABLED,
 ) -> SearchResult:
 
     if depth < 1:
@@ -134,6 +165,14 @@ def search_best_move(
         )
 
     stats = SearchStats()
+
+    if not use_cache:
+
+        table = None
+
+    elif table is None:
+
+        table = TranspositionTable()
 
     if state.result() is not None:
 
@@ -178,6 +217,7 @@ def search_best_move(
                     budget,
                     stats,
                     use_pruning,
+                    table,
                 )
 
                 if score < worst_score:
@@ -202,8 +242,6 @@ def search_best_move(
                 best_score = worst_score
                 best_move = my_move
 
-        stats.completed_depth = depth
-
         return SearchResult(
             move=best_move,
             score=best_score,
@@ -212,6 +250,7 @@ def search_best_move(
             completed=True,
             cutoffs=stats.cutoffs,
             pruned=stats.pruned,
+            cache_hits=stats.cache_hits,
         )
 
     except SearchTimeout:
@@ -224,4 +263,5 @@ def search_best_move(
             completed=False,
             cutoffs=stats.cutoffs,
             pruned=stats.pruned,
+            cache_hits=stats.cache_hits,
         )
