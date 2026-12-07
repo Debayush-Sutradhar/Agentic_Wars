@@ -4,7 +4,14 @@ import random
 import time
 
 from sim.simulator import Agent, run_game
-from sim.opponents import random_bot, greedy_bot
+from sim.opponents import (
+    random_bot,
+    greedy_bot,
+    flood_fill_bot,
+    bomb_rusher_bot,
+)
+
+from src.strategy import SmartAgent
 
 
 def tournament(
@@ -69,8 +76,7 @@ def tournament(
     print(f"Average turns: {total_turns / games:.2f}")
     print(f"Max decision time: {max_time:.6f}s")
     print(f"Total runtime: {elapsed:.2f}s")
-
-
+ 
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
@@ -81,13 +87,44 @@ if __name__ == "__main__":
         default=1000,
     )
 
+    parser.add_argument(
+        "--opponent",
+        choices=[
+            "random",
+            "greedy",
+            "flood",
+            "bomb",
+            "all",
+        ],
+        default="all",
+    )
+
     args = parser.parse_args()
 
     if args.games <= 0:
         parser.error("--games must be positive")
 
-    tournament(
-        greedy_bot,
-        random_bot,
-        games=args.games,
-    )
+    opponents = {
+        "random": random_bot,
+        "greedy": greedy_bot,
+        "flood": flood_fill_bot,
+        "bomb": bomb_rusher_bot,
+    }
+
+    if args.opponent == "all":
+        selected = opponents
+    else:
+        selected = {
+            args.opponent: opponents[args.opponent]
+        }
+
+    for name, opponent in selected.items():
+
+        print("\nSMART AGENT VS", name.upper())
+
+        tournament(
+            SmartAgent(),
+            opponent,
+            games=args.games,
+        )
+
