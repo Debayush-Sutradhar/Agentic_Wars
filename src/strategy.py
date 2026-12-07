@@ -1,3 +1,4 @@
+from src.bomb_strategy import choose_bomb_action
 
 from dataclasses import dataclass
 
@@ -243,6 +244,10 @@ class SmartAgent:
     ) -> Action:
 
         budget = TimeBudget(latency)
+        budget.soft_limit = min(
+            budget.soft_limit,
+            config.SEARCH_TIME_LIMIT,
+        )
 
         if obs.turn == 1:
 
@@ -268,7 +273,36 @@ class SmartAgent:
                 obs,
                 budget,
             )
+            if config.BOMB_STRATEGY_ENABLED:
 
+                bomb_stop = min(
+                    budget.soft_limit,
+                    budget.elapsed()
+                    + config.BOMB_EVALUATION_TIME,
+                )
+
+                class BombBudget:
+
+                    def soft_expired(inner_self):
+
+                        return (
+                            budget.elapsed() >= bomb_stop
+                            or budget.soft_expired()
+                        )
+
+                fallback_action = choose_bomb_action(
+                    obs,
+                    self.belief,
+                    fallback_action,
+                    BombBudget(),
+                )
+
+                if fallback_action.kind == "place_bomb":
+
+                    return self.finish(
+                        fallback_action,
+                        budget,
+                    )
             if len(moves) == 1:
 
                 return self.finish(

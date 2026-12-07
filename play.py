@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import time
@@ -17,7 +16,12 @@ from client import (
 )
 
 from src.models import Observation
-from src.strategy import SmartAgent, reachable_area, mobility
+
+from src.strategy import (
+    SmartAgent,
+    reachable_area,
+    mobility,
+)
 
 load_dotenv()
 
@@ -79,7 +83,15 @@ def convert_observation(state: TurnState) -> Observation:
 
 def fallback_action(state: TurnState) -> Action:
 
-    legal = state.board.legal_moves()
+    legal = [
+        direction
+        for direction in state.board.legal_moves()
+        if (
+            state.placed is None
+            or state.board.simulate_move(direction)
+            != state.placed.pos
+        )
+    ]
 
     if not legal:
 
@@ -143,6 +155,26 @@ def on_turn(
         agent = match_state["agent"]
 
         chosen = agent.decide(obs)
+        if chosen.kind == "place_bomb":
+
+            if (
+                state.has_bomb
+                and state.placed is None
+                and chosen.countdown in (2, 3, 4, 5)
+            ):
+
+                elapsed = time.perf_counter() - start
+
+                match_state["max_time"] = max(
+                    match_state["max_time"],
+                    elapsed,
+                )
+
+                return place_bomb(chosen.countdown)
+
+            match_state["fallbacks"] += 1
+
+            return fallback_action(state)
 
         target = chosen.target
 
