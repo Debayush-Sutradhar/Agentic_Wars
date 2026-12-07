@@ -1,5 +1,7 @@
 from src.bomb_strategy import choose_bomb_action
 
+from src.survival import survival_override
+
 from dataclasses import dataclass
 
 from src import config
