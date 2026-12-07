@@ -6,3 +6,6 @@ venv/
 .env
 .DS_Store
 *.log
+*.pyc
+logs/
+.pytest_cache/
