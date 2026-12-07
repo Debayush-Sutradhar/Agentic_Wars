@@ -1,272 +1,240 @@
 
-from collections import deque
+from dataclasses import dataclass
 
 from src import config
-from src.models import Action, Observation, Pos
-from src.rules import neighbours
-from src.belief import BeliefTracker
-from src.timing import TimeBudget
 
-from src.territory import (
-    voronoi_territory,
-    is_separated,
+from src.models import (
+    Action,
+    Observation,
 )
 
-from src.chokepoint import articulation_points
-from src.endgame import estimate_longest_path
+from src.strategy_v2 import (
+    SmartAgent as TerritoryAgent,
+    flood_fill,
+    reachable_area,
+    mobility,
+    legal_observed_moves,
+    safe_fallback,
+)
+
+from src.timing import TimeBudget
+
+from src.search_state import from_observation
+
+from src.iterative_search import (
+    iterative_deepening,
+)
+
+from src.bitboard import (
+    pos_to_index,
+    index_to_pos,
+)
 
 
-def flood_fill(
-    start: Pos,
-    blocked: set[Pos],
-) -> set[Pos]:
+@dataclass(slots=True)
+class AgentStats:
 
-    if start in blocked:
-        return set()
+    turns: int = 0
 
-    visited = {start}
-    queue = deque([start])
+    search_turns: int = 0
 
-    while queue:
+    fallback_turns: int = 0
 
-        current = queue.popleft()
+    search_errors: int = 0
 
-        for pos in neighbours(current):
+    search_timeouts: int = 0
 
-            if pos in visited:
-                continue
+    total_nodes: int = 0
 
-            if pos in blocked:
-                continue
+    total_depth: int = 0
 
-            visited.add(pos)
-            queue.append(pos)
+    total_cutoffs: int = 0
 
-    return visited
+    total_cache_hits: int = 0
 
+    max_depth: int = 0
 
-def reachable_area(
-    start: Pos,
-    blocked: set[Pos],
-) -> int:
-
-    return len(flood_fill(start, blocked))
-
-
-def mobility(
-    pos: Pos,
-    blocked: set[Pos],
-) -> int:
-
-    return sum(
-        1
-        for target in neighbours(pos)
-        if target not in blocked
-    )
-
-
-def legal_observed_moves(
-    obs: Observation,
-) -> list[Pos]:
-
-    blocked = obs.obstacles | obs.visible_trails
-
-    if obs.opponent_pos is not None:
-        blocked.add(obs.opponent_pos)
-
-    if obs.bomb_pos is not None:
-        blocked.add(obs.bomb_pos)
-
-    return [
-        pos
-        for pos in neighbours(obs.my_pos)
-        if pos not in blocked
-    ]
-
-
-def safe_fallback(
-    obs: Observation,
-    blocked: set[Pos],
-) -> Action:
-
-    moves = legal_observed_moves(obs)
-
-    if not moves:
-        raise ValueError("No legal moves available")
-
-    future_blocked = blocked | {obs.my_pos}
-
-    best_move = max(
-        moves,
-        key=lambda move: (
-            reachable_area(
-                move,
-                future_blocked,
-            ),
-            mobility(
-                move,
-                future_blocked,
-            ),
-        ),
-    )
-
-    return Action.move(best_move)
+    max_decision_time: float = 0.0
 
 
 class SmartAgent:
 
     def __init__(self):
 
-        self.belief = BeliefTracker()
+        self.territory_agent = TerritoryAgent()
+
+        self.belief = self.territory_agent.belief
+
+        self.stats = AgentStats()
+
+        self.last_error = None
 
     def reset(self):
 
-        self.belief.reset()
+        self.territory_agent.reset()
 
-    def evaluate(
+        self.belief = self.territory_agent.belief
+
+        self.stats = AgentStats()
+
+        self.last_error = None
+
+    def finish(
         self,
-        move: Pos,
-        obs: Observation,
-        blocked: set[Pos],
-        budget: TimeBudget,
-    ) -> float:
+        action,
+        budget,
+        used_search=False,
+    ):
 
-        future_blocked = (
-            blocked | {obs.my_pos}
-        ) - {move}
+        elapsed = budget.elapsed()
 
-        exits = mobility(
-            move,
-            future_blocked,
+        self.stats.max_decision_time = max(
+            self.stats.max_decision_time,
+            elapsed,
         )
 
-        if exits == 0:
-            return -config.DEAD_END_PENALTY
+        if used_search:
 
-        region = flood_fill(
-            move,
-            future_blocked,
-        )
-
-        area = len(region)
-
-        uncertainty = sum(
-            self.belief.uncertainty(pos)
-            for pos in region
-        )
-
-        score = (
-            area * config.AREA_WEIGHT
-            + exits * config.MOBILITY_WEIGHT
-            - uncertainty * config.UNCERTAINTY_WEIGHT
-        )
-
-        if exits == 1:
-
-            score -= config.SINGLE_EXIT_PENALTY
-
-        opponent = obs.opponent_pos
-
-        if opponent is not None:
-
-            my_area, opp_area, contested = (
-                voronoi_territory(
-                    move,
-                    opponent,
-                    future_blocked,
-                )
-            )
-
-            score += (
-                my_area - opp_area
-            ) * config.TERRITORY_WEIGHT
-
-            score += contested * 0.25
-
-            opponent_blocked = (
-                future_blocked - {opponent}
-            ) | {move}
-
-            opponent_exits = mobility(
-                opponent,
-                opponent_blocked,
-            )
-
-            score -= opponent_exits * 2.0
-
-            if move in neighbours(opponent):
-
-                score -= config.COLLISION_PENALTY
-
-            separated = is_separated(
-                move,
-                opponent,
-                future_blocked,
-            )
-
-            if separated and obs.bomb_pos is None:
-
-                if not budget.soft_expired():
-
-                    length = estimate_longest_path(
-                        move,
-                        future_blocked,
-                        attempts=config.ENDGAME_ATTEMPTS,
-                        budget=budget,
-                    )
-
-                    score += (
-                        length * config.ENDGAME_WEIGHT
-                    )
+            self.stats.search_turns += 1
 
         else:
 
-            possible_opponents = (
-                self.belief.possible_opponents
+            self.stats.fallback_turns += 1
+
+        return action
+
+    def fallback(
+        self,
+        obs,
+        budget,
+    ):
+
+        visible_blocked = (
+            obs.obstacles
+            | obs.visible_trails
+        )
+
+        if obs.opponent_pos is not None:
+
+            visible_blocked.add(
+                obs.opponent_pos
             )
 
-            if possible_opponents:
+        if obs.bomb_pos is not None:
 
-                collision_risk = sum(
-                    1
-                    for pos in possible_opponents
-                    if move in neighbours(pos)
-                ) / len(possible_opponents)
+            visible_blocked.add(
+                obs.bomb_pos
+            )
 
-                score -= (
-                    collision_risk
-                    * config.COLLISION_PENALTY
+        best_action = safe_fallback(
+            obs,
+            visible_blocked,
+        )
+
+        self.belief.update(obs)
+
+        blocked = self.belief.blocked_cells(
+            obs
+        )
+
+        best_score = float("-inf")
+
+        moves = legal_observed_moves(obs)
+
+        stop_at = min(
+            budget.soft_limit,
+            budget.elapsed()
+            + config.FALLBACK_TIME_LIMIT,
+        )
+
+        class FallbackBudget:
+
+            def soft_expired(inner_self):
+
+                return (
+                    budget.elapsed() >= stop_at
+                    or budget.soft_expired()
                 )
 
-        if not budget.soft_expired():
+        local_budget = FallbackBudget()
 
-            points = articulation_points(
-                future_blocked,
+        for target in moves:
+
+            if local_budget.soft_expired():
+
+                break
+
+            score = self.territory_agent.evaluate(
+                target,
+                obs,
+                blocked,
+                local_budget,
             )
 
-            if move in points:
+            if local_budget.soft_expired():
 
-                remaining = future_blocked | {move}
+                break
 
-                branch_sizes = [
-                    reachable_area(target, remaining)
-                    for target in neighbours(move)
-                    if target not in remaining
-                ]
+            if score > best_score:
 
-                if branch_sizes:
+                best_score = score
 
-                    lost_area = max(
-                        0,
-                        area - 1 - max(branch_sizes),
-                    )
+                best_action = Action.move(
+                    target
+                )
 
-                    score -= (
-                        lost_area
-                        * config.CHOKEPOINT_WEIGHT
-                    )
+        return best_action
 
-        return score
+    def should_search(
+        self,
+        obs,
+        budget,
+    ):
+
+        if not config.SEARCH_ENABLED:
+
+            return False
+
+        if budget.soft_expired():
+
+            return False
+
+        remaining = (
+            budget.soft_limit
+            - budget.elapsed()
+        )
+
+        if remaining < config.SEARCH_MIN_REMAINING:
+
+            return False
+
+        if (
+            config.SEARCH_VISIBLE_OPPONENT_ONLY
+            and obs.opponent_pos is None
+        ):
+
+            return False
+
+        if (
+            config.SEARCH_SKIP_ACTIVE_BOMB
+            and obs.bomb_pos is not None
+        ):
+
+            return False
+
+        if obs.has_bomb:
+
+            return False
+
+        if obs.bomb_pickup:
+
+            return False
+
+        if self.belief.opponent_may_have_bomb:
+
+            return False
+
+        return True
 
     def decide(
         self,
@@ -277,63 +245,165 @@ class SmartAgent:
         budget = TimeBudget(latency)
 
         if obs.turn == 1:
+
             self.reset()
 
-        visible_blocked = (
-            obs.obstacles | obs.visible_trails
-        )
+        self.stats.turns += 1
 
-        if obs.opponent_pos is not None:
-            visible_blocked.add(obs.opponent_pos)
+        moves = legal_observed_moves(obs)
 
-        if obs.bomb_pos is not None:
-            visible_blocked.add(obs.bomb_pos)
+        if not moves:
 
-        fallback = safe_fallback(
-            obs,
-            visible_blocked,
+            raise ValueError(
+                "No legal moves available"
+            )
+
+        fallback_action = Action.move(
+            moves[0]
         )
 
         try:
 
-            self.belief.update(obs)
+            fallback_action = self.fallback(
+                obs,
+                budget,
+            )
 
-            blocked = self.belief.blocked_cells(obs)
+            if len(moves) == 1:
 
-            moves = legal_observed_moves(obs)
-
-            best_action = fallback
-            best_score = float("-inf")
-
-            for move in moves:
-
-                if budget.soft_expired():
-                    break
-
-                score = self.evaluate(
-                    move,
-                    obs,
-                    blocked,
+                return self.finish(
+                    fallback_action,
                     budget,
                 )
 
-                if budget.soft_expired():
-                    break
+            if not self.should_search(
+                obs,
+                budget,
+            ):
 
-                if score > best_score:
+                return self.finish(
+                    fallback_action,
+                    budget,
+                )
 
-                    best_score = score
-                    best_action = Action.move(move)
+            opponent = obs.opponent_pos
 
-            return best_action
+            if opponent is None:
 
-        except Exception:
+                return self.finish(
+                    fallback_action,
+                    budget,
+                )
 
-            return fallback
+            known_trails = (
+                self.belief.known_trails
+                | self.belief.my_trails
+            )
 
-    def __call__(
-        self,
-        obs: Observation,
-    ) -> Action:
+            state = from_observation(
+                obs,
+                opponent,
+                known_trails,
+            )
+
+            fallback_index = pos_to_index(
+                fallback_action.target
+            )
+
+            result = iterative_deepening(
+                state=state,
+                budget=budget,
+                max_depth=config.SEARCH_MAX_DEPTH,
+                fallback=fallback_index,
+            )
+
+            self.stats.total_nodes += result.nodes
+
+            self.stats.total_cutoffs += (
+                result.cutoffs
+            )
+
+            self.stats.total_cache_hits += (
+                result.cache_hits
+            )
+
+            if result.timed_out:
+
+                self.stats.search_timeouts += 1
+
+            if (
+                result.depth == 0
+                or result.move is None
+            ):
+
+                return self.finish(
+                    fallback_action,
+                    budget,
+                )
+
+            target = index_to_pos(
+                result.move
+            )
+
+            if target not in moves:
+
+                return self.finish(
+                    fallback_action,
+                    budget,
+                )
+
+            self.stats.total_depth += (
+                result.depth
+            )
+
+            self.stats.max_depth = max(
+                self.stats.max_depth,
+                result.depth,
+            )
+
+            return self.finish(
+                Action.move(target),
+                budget,
+                used_search=True,
+            )
+
+        except Exception as exc:
+
+            self.stats.search_errors += 1
+
+            self.last_error = repr(exc)
+
+            return self.finish(
+                fallback_action,
+                budget,
+            )
+
+    def get_stats(self):
+
+        average_depth = 0.0
+
+        if self.stats.search_turns > 0:
+
+            average_depth = (
+                self.stats.total_depth
+                / self.stats.search_turns
+            )
+
+        return {
+            "turns": self.stats.turns,
+            "search_turns": self.stats.search_turns,
+            "fallback_turns": self.stats.fallback_turns,
+            "search_errors": self.stats.search_errors,
+            "search_timeouts": self.stats.search_timeouts,
+            "total_nodes": self.stats.total_nodes,
+            "total_cutoffs": self.stats.total_cutoffs,
+            "total_cache_hits": self.stats.total_cache_hits,
+            "average_depth": average_depth,
+            "max_depth": self.stats.max_depth,
+            "max_decision_time": self.stats.max_decision_time,
+            "last_error": self.last_error,
+        }
+
+    def __call__(self, obs):
 
         return self.decide(obs)

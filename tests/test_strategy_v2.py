@@ -2,7 +2,7 @@
 import time
 
 from src.models import Observation
-from src.strategy import (
+from src.strategy_v2 import (
     SmartAgent,
     legal_observed_moves,
 )
