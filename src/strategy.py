@@ -1,10 +1,19 @@
 
 from collections import deque
 
+from src import config
 from src.models import Action, Observation, Pos
 from src.rules import neighbours
 from src.belief import BeliefTracker
 from src.timing import TimeBudget
+
+from src.territory import (
+    voronoi_territory,
+    is_separated,
+)
+
+from src.chokepoint import articulation_points
+from src.endgame import estimate_longest_path
 
 
 def flood_fill(
@@ -90,8 +99,14 @@ def safe_fallback(
     best_move = max(
         moves,
         key=lambda move: (
-            reachable_area(move, future_blocked),
-            mobility(move, future_blocked),
+            reachable_area(
+                move,
+                future_blocked,
+            ),
+            mobility(
+                move,
+                future_blocked,
+            ),
         ),
     )
 
@@ -104,7 +119,7 @@ class SmartAgent:
 
         self.belief = BeliefTracker()
 
-    def reset(self) -> None:
+    def reset(self):
 
         self.belief.reset()
 
@@ -113,9 +128,12 @@ class SmartAgent:
         move: Pos,
         obs: Observation,
         blocked: set[Pos],
+        budget: TimeBudget,
     ) -> float:
 
-        future_blocked = blocked | {obs.my_pos}
+        future_blocked = (
+            blocked | {obs.my_pos}
+        ) - {move}
 
         exits = mobility(
             move,
@@ -123,7 +141,7 @@ class SmartAgent:
         )
 
         if exits == 0:
-            return -100000.0
+            return -config.DEAD_END_PENALTY
 
         region = flood_fill(
             move,
@@ -138,13 +156,115 @@ class SmartAgent:
         )
 
         score = (
-            area * 10.0
-            + exits * 2.0
-            - uncertainty * 2.0
+            area * config.AREA_WEIGHT
+            + exits * config.MOBILITY_WEIGHT
+            - uncertainty * config.UNCERTAINTY_WEIGHT
         )
 
         if exits == 1:
-            score -= 12.0
+
+            score -= config.SINGLE_EXIT_PENALTY
+
+        opponent = obs.opponent_pos
+
+        if opponent is not None:
+
+            my_area, opp_area, contested = (
+                voronoi_territory(
+                    move,
+                    opponent,
+                    future_blocked,
+                )
+            )
+
+            score += (
+                my_area - opp_area
+            ) * config.TERRITORY_WEIGHT
+
+            score += contested * 0.25
+
+            opponent_blocked = (
+                future_blocked - {opponent}
+            ) | {move}
+
+            opponent_exits = mobility(
+                opponent,
+                opponent_blocked,
+            )
+
+            score -= opponent_exits * 2.0
+
+            if move in neighbours(opponent):
+
+                score -= config.COLLISION_PENALTY
+
+            separated = is_separated(
+                move,
+                opponent,
+                future_blocked,
+            )
+
+            if separated and obs.bomb_pos is None:
+
+                if not budget.soft_expired():
+
+                    length = estimate_longest_path(
+                        move,
+                        future_blocked,
+                        attempts=config.ENDGAME_ATTEMPTS,
+                        budget=budget,
+                    )
+
+                    score += (
+                        length * config.ENDGAME_WEIGHT
+                    )
+
+        else:
+
+            possible_opponents = (
+                self.belief.possible_opponents
+            )
+
+            if possible_opponents:
+
+                collision_risk = sum(
+                    1
+                    for pos in possible_opponents
+                    if move in neighbours(pos)
+                ) / len(possible_opponents)
+
+                score -= (
+                    collision_risk
+                    * config.COLLISION_PENALTY
+                )
+
+        if not budget.soft_expired():
+
+            points = articulation_points(
+                future_blocked,
+            )
+
+            if move in points:
+
+                remaining = future_blocked | {move}
+
+                branch_sizes = [
+                    reachable_area(target, remaining)
+                    for target in neighbours(move)
+                    if target not in remaining
+                ]
+
+                if branch_sizes:
+
+                    lost_area = max(
+                        0,
+                        area - 1 - max(branch_sizes),
+                    )
+
+                    score -= (
+                        lost_area
+                        * config.CHOKEPOINT_WEIGHT
+                    )
 
         return score
 
@@ -180,10 +300,10 @@ class SmartAgent:
 
             blocked = self.belief.blocked_cells(obs)
 
+            moves = legal_observed_moves(obs)
+
             best_action = fallback
             best_score = float("-inf")
-
-            moves = legal_observed_moves(obs)
 
             for move in moves:
 
@@ -194,7 +314,11 @@ class SmartAgent:
                     move,
                     obs,
                     blocked,
+                    budget,
                 )
+
+                if budget.soft_expired():
+                    break
 
                 if score > best_score:
 
