@@ -1,0 +1,42 @@
+
+from typing import Final
+
+BOARD_SIZE: Final[int] = 9
+VISION_SIZE: Final[int] = 5
+VISION_RADIUS: Final[int] = 2
+
+CENTER = (4, 4)
+
+MIN_OBSTACLES = 2
+MAX_OBSTACLES = 6
+
+BOMB_SPAWN_MIN = 3
+BOMB_SPAWN_MAX = 12
+
+BOMB_COUNTDOWNS = (2, 3, 4, 5)
+BLAST_RADIUS = 1
+BLAST_KILLS = False
+
+TURN_TIME_LIMIT = 3.0
+SOFT_DEADLINE = 1.5
+HARD_DEADLINE = 2.3
+
+MAX_SEARCH_DEPTH = 6
+AGGRESSION = 0.5
+
+NETWORK_TIMEOUT = 2.0
+MAX_RETRIES = 3
+BACKOFF_BASE = 0.25
+
+LOG_LEVEL = "INFO"
+
+DIRECTIONS = (
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+)
