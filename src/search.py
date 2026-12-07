@@ -5,6 +5,11 @@ from src.search_state import SearchState
 from src.search_eval import evaluate_state
 from src.timing import TimeBudget
 
+from src.move_ordering import (
+    order_my_moves,
+    order_opp_moves,
+)
+
 
 class SearchTimeout(Exception):
 
@@ -17,6 +22,8 @@ class SearchStats:
     nodes: int = 0
     leaves: int = 0
     completed_depth: int = 0
+    cutoffs: int = 0
+    pruned: int = 0
 
 
 @dataclass(slots=True)
@@ -27,6 +34,8 @@ class SearchResult:
     depth: int
     nodes: int
     completed: bool
+    cutoffs: int = 0
+    pruned: int = 0
 
 
 def check_deadline(
@@ -43,6 +52,7 @@ def maximin(
     depth: int,
     budget: TimeBudget,
     stats: SearchStats,
+    use_pruning: bool = True,
 ) -> float:
 
     check_deadline(budget)
@@ -57,8 +67,8 @@ def maximin(
 
         return evaluate_state(state)
 
-    my_moves = state.my_moves()
-    opp_moves = state.opp_moves()
+    my_moves = order_my_moves(state)
+    opp_moves = order_opp_moves(state)
 
     best_score = float("-inf")
 
@@ -68,7 +78,7 @@ def maximin(
 
         worst_score = float("inf")
 
-        for opp_move in opp_moves:
+        for i, opp_move in enumerate(opp_moves):
 
             check_deadline(budget)
 
@@ -82,11 +92,25 @@ def maximin(
                 depth - 1,
                 budget,
                 stats,
+                use_pruning,
             )
 
             if score < worst_score:
 
                 worst_score = score
+
+            remaining = len(opp_moves) - i - 1
+
+            if (
+                use_pruning
+                and worst_score <= best_score
+                and remaining > 0
+            ):
+
+                stats.cutoffs += 1
+                stats.pruned += remaining
+
+                break
 
         if worst_score > best_score:
 
@@ -99,6 +123,8 @@ def search_best_move(
     state: SearchState,
     depth: int,
     budget: TimeBudget,
+    use_pruning: bool = True,
+    preferred: int | None = None,
 ) -> SearchResult:
 
     if depth < 1:
@@ -109,9 +135,6 @@ def search_best_move(
 
     stats = SearchStats()
 
-    my_moves = state.my_moves()
-    opp_moves = state.opp_moves()
-
     if state.result() is not None:
 
         return SearchResult(
@@ -121,6 +144,13 @@ def search_best_move(
             nodes=0,
             completed=True,
         )
+
+    my_moves = order_my_moves(
+        state,
+        preferred,
+    )
+
+    opp_moves = order_opp_moves(state)
 
     best_move = my_moves[0]
     best_score = float("-inf")
@@ -133,7 +163,7 @@ def search_best_move(
 
             worst_score = float("inf")
 
-            for opp_move in opp_moves:
+            for i, opp_move in enumerate(opp_moves):
 
                 check_deadline(budget)
 
@@ -147,11 +177,25 @@ def search_best_move(
                     depth - 1,
                     budget,
                     stats,
+                    use_pruning,
                 )
 
                 if score < worst_score:
 
                     worst_score = score
+
+                remaining = len(opp_moves) - i - 1
+
+                if (
+                    use_pruning
+                    and worst_score <= best_score
+                    and remaining > 0
+                ):
+
+                    stats.cutoffs += 1
+                    stats.pruned += remaining
+
+                    break
 
             if worst_score > best_score:
 
@@ -166,6 +210,8 @@ def search_best_move(
             depth=depth,
             nodes=stats.nodes,
             completed=True,
+            cutoffs=stats.cutoffs,
+            pruned=stats.pruned,
         )
 
     except SearchTimeout:
@@ -176,4 +222,6 @@ def search_best_move(
             depth=0,
             nodes=stats.nodes,
             completed=False,
+            cutoffs=stats.cutoffs,
+            pruned=stats.pruned,
         )

@@ -65,12 +65,15 @@ def test_search_nodes():
         state,
         1,
         TimeBudget(),
+        use_pruning=False,
     )
 
     expected = (
         len(state.my_moves())
         * len(state.opp_moves())
     )
+
+    assert result.completed
 
     assert result.nodes == expected
 
